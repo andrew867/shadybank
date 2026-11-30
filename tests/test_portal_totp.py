@@ -99,7 +99,7 @@ class PortalTotpTests(unittest.IsolatedAsyncioTestCase):
         csrf, html = await self.form('/app/account')
         self.assertIn('Demo Caller', html)
         self.assertIn('Total Balance', html)
-        self.assertIn('20.0', html)
+        self.assertIn('20.00', html)
         self.assertNotIn(self.card, html)
         response = await self.client.post('/app/logout', data={'CSRF_TOKEN': csrf}, allow_redirects=False)
         self.assertEqual(response.status, 302)
@@ -162,10 +162,12 @@ class PortalTotpTests(unittest.IsolatedAsyncioTestCase):
             browser = await playwright.chromium.launch()
             try:
                 page = await browser.new_page()
+                external_requests = []
                 async def local_only(route):
                     if route.request.url.startswith(str(self.front_server.make_url('/'))):
                         await route.continue_()
                     else:
+                        external_requests.append(route.request.url)
                         await route.abort()
                 await page.route('**/*', local_only)
                 await page.goto(str(self.front_server.make_url('/app/login')))
@@ -177,7 +179,11 @@ class PortalTotpTests(unittest.IsolatedAsyncioTestCase):
                 await expect(page.get_by_text('Demo Caller',exact=True)).to_be_visible()
                 await expect(page.get_by_text('Posted Transactions',exact=True)).to_be_visible()
                 await expect(page.get_by_text('Demo POS',exact=False)).to_be_visible()
-                await expect(page.get_by_text('17.5',exact=True).first).to_be_visible()
+                await expect(page.get_by_text('17.50',exact=True).first).to_be_visible()
+                await expect(page.get_by_text('2.50',exact=True)).to_be_visible()
+                await page.locator('img.logo').evaluate('(image) => image.decode()')
+                self.assertGreater(await page.locator('img.logo').evaluate('(image) => image.naturalWidth'), 0)
+                self.assertEqual(external_requests, [])
                 if os.getenv('SHADYBANK_TEST_SCREENSHOT'):
                     await page.screenshot(path=os.environ['SHADYBANK_TEST_SCREENSHOT'],full_page=True)
                 await page.get_by_role('button',name='Log out').click()

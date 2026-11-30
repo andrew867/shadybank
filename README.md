@@ -60,3 +60,5 @@ python -m unittest discover -s tests -v
 ```
 
 The CI workflow adds disposable PostgreSQL and Redis services, runs the actual HTTP and Chromium portal flows, and checks a separate fresh Compose installation. The browser screenshot uses a fictional account and contains no login credentials. Physical-device acceptance remains a separate test.
+
+The portal bundles the original [Shadytel header artwork](https://shady.tel/images/shadytel_logo.svg) and local brand fonts, so the standard login and account pages do not require any external asset requests.

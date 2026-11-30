@@ -5,6 +5,12 @@ from pathlib import Path
 
 
 class LocalFontTests(unittest.TestCase):
+    def test_header_uses_exact_local_brand_logo(self):
+        website = Path(__file__).resolve().parents[1] / 'website'
+        self.assertIn('src="/static/shadytel_logo.svg"', (website / 'templates/site.html').read_text())
+        raw = (website / 'static/shadytel_logo.svg').read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), '3e77d1888fd3732b3826909550344686e2c1b620ff86f87a557b66f7926dc6c7')
+
     def test_css_references_the_four_exact_local_brand_faces(self):
         static = Path(__file__).resolve().parents[1] / 'website/static'
         css = (static / 'style.css').read_text(encoding='utf-8')
