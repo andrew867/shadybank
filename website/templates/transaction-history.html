@@ -6,8 +6,8 @@
 <h3>Account Information</h3>
 <table>
   <tr><td>Name</td><td>{{name}}</td></tr>
-  <tr><td>Total Balance</td><td>{{balance}}</td></tr>
-  <tr><td>Available Balance</td><td>{{available}}</td></tr>
+  <tr><td>Total Balance</td><td>{{'%.2f'|format(balance)}}</td></tr>
+  <tr><td>Available Balance</td><td>{{'%.2f'|format(available)}}</td></tr>
 </table>
 
 <br />
@@ -79,7 +79,7 @@ Perhaps you would like to do some <a href="transact">transacting?</a><br />
       <em>{{t["description"]}}</em>
     </td>
     <td>{{t["type"]}} {{t["subtype"]}}</td>
-    <td>{{t["amount"]}}</td>
+    <td>{{'%.2f'|format(t["amount"])}}</td>
   </tr>
   {% endfor %}
 </table>

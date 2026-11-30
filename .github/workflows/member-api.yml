@@ -20,15 +20,30 @@ jobs:
         ports:
           - 5432:5432
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 5
     env:
       SHADYBANK_TEST_DSN: postgresql://membertest:synthetic-test-only@127.0.0.1:5432/membertest
+      SHADYBANK_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      SHADYBANK_TEST_BROWSER: '1'
+      SHADYBANK_TEST_SCREENSHOT: portal-alpha.png
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - run: python -m pip install aiohttp==3.11.13 asyncpg==0.30.0 passlib==1.7.4 argon2-cffi==23.1.0
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt playwright==1.65.2
+      - run: python -m pip check
+      - run: python -m playwright install --with-deps chromium
       - run: python -m unittest discover -s tests -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portal-alpha-acceptance
+          path: portal-alpha.png
+          if-no-files-found: error
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: andrew867/CoinLine-ADSI
@@ -40,3 +55,47 @@ jobs:
         run: |
           python -m pip install -r contract-client/service/requirements.txt
           python -m unittest discover -s tests -p test_adsi_contract.py -v
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Fresh isolated Compose startup
+        env:
+          SHADYBANK_DB_PASSWORD: synthetic-ci-database-only
+          COMPOSE_PROJECT_NAME: shadybank-alpha-ci
+        run: |
+          docker compose --profile merchant up -d --build
+          for attempt in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8020/app/login -o /dev/null; then break; fi
+            sleep 3
+          done
+          curl -fsS http://127.0.0.1:8020/app/login -o /tmp/shadybank-login.html
+          grep -q 'Log In' /tmp/shadybank-login.html
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8021/api/check)" = 401
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8022/health
+      - name: Stop isolated Compose project
+        if: always()
+        env:
+          SHADYBANK_DB_PASSWORD: synthetic-ci-database-only
+          COMPOSE_PROJECT_NAME: shadybank-alpha-ci
+        run: docker compose --profile merchant down
+
+  demo-compose:
+    runs-on: ubuntu-latest
+    env:
+      SHADYBANK_DB_PASSWORD: synthetic-ci-demo-only
+      COMPOSE_PROJECT_NAME: shadybank-demo-ci
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Seed a fresh isolated Demo and repeat the same seed
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo up -d --build
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo wait demo-seed
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo run --rm demo-seed > /tmp/shadybank-seed-report.txt
+          grep -q '"created": false' /tmp/shadybank-seed-report.txt
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo run --rm --entrypoint python demo-seed -c 'import json, pathlib, stat; p=pathlib.Path("/app/demo-receipts"); private=p/"private-login.json"; report=json.loads((p/"seed-report.json").read_text()); assert stat.S_IMODE(private.stat().st_mode)==0o600; assert report["balance"]==report["available"]=="20.00"; assert "portal_identifier" not in report and "totp_enrollment_uri" not in report'
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8020/app/login -o /dev/null
+      - name: Stop only the isolated Demo project
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo down

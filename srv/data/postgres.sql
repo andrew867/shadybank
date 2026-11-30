@@ -9,7 +9,9 @@ special bool not null default false, constraint fk_customer_id foreign key(custo
 create type card_status as enum ('unallocated', 'issued', 'activated', 'blocked', 'lost', 'stolen');
 
 create table cards (pan varchar(19) NOT NULL PRIMARY KEY, account_id integer, name varchar(80), expires char(4) not null, 
-dd1 varchar(31), dd2 numeric(31), status card_status, constraint fk_account_id foreign key (account_id) references accounts(id));
+    dd1 varchar(31), dd2 numeric(31), status card_status, product_type text NOT NULL DEFAULT 'unclassified',
+    constraint card_product_type check (product_type in ('unclassified','virtual','magnetic','stored_value','contact_application')),
+    constraint fk_account_id foreign key (account_id) references accounts(id));
 
 create type secrets_type as enum ('pin', 'password', 'totp', 'webauthn', 'shopt');
 
@@ -24,6 +26,9 @@ integer not null, amount numeric(8,2) not null, pan varchar(19), auth_code varch
 description text, constraint transaction_description_no_track check (description is null or description !~* '(B[0-9]{8,19}\^|[0-9]{8,19}=)'),
 constraint fk_debit_aid foreign key (debit_account) references accounts(id),
 constraint fk_credit_aid foreign key (credit_account) references accounts(id));
+
+CREATE UNIQUE INDEX IF NOT EXISTS transactions_purchase_authorization_once
+    ON transactions(credit_account,auth_code) WHERE type='purchase' AND auth_code IS NOT NULL;
 
 create table member_transfers (
     sender_account integer not null references accounts(id),
@@ -51,3 +56,85 @@ constraint fk_account_id foreign key (account_id) references accounts(id));
 
 create table nfc_keys (uid char(14) primary key, des_key1 char(16) not null, des_key2 char(16) not null,
 aes_key char(32) not null, created_at timestamp not null default NOW());
+
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS merchant_instrument_id uuid DEFAULT gen_random_uuid();
+UPDATE cards SET merchant_instrument_id = gen_random_uuid() WHERE merchant_instrument_id IS NULL;
+ALTER TABLE cards ALTER COLUMN merchant_instrument_id SET NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS cards_merchant_instrument_id ON cards(merchant_instrument_id);
+
+CREATE TABLE IF NOT EXISTS merchant_instruments (
+    token_digest bytea PRIMARY KEY CHECK (octet_length(token_digest) = 32),
+    merchant_account integer NOT NULL REFERENCES accounts(id),
+    card_id uuid NOT NULL REFERENCES cards(merchant_instrument_id),
+    created_at timestamp NOT NULL DEFAULT NOW(),
+    revoked_at timestamp
+);
+
+CREATE TABLE IF NOT EXISTS merchant_authorization_requests (
+    merchant_account integer NOT NULL REFERENCES accounts(id),
+    request_id uuid NOT NULL,
+    token_digest bytea NOT NULL CHECK (octet_length(token_digest) = 32),
+    amount numeric(8,2) NOT NULL CHECK (amount > 0),
+    outcome text NOT NULL CHECK (outcome IN ('pending','approved','declined')),
+    auth_code varchar(6),
+    created_at timestamp NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (merchant_account, request_id),
+    CHECK ((outcome = 'approved') = (auth_code IS NOT NULL)),
+    FOREIGN KEY (merchant_account, auth_code) REFERENCES authorizations(credit_account, auth_code)
+);
+
+CREATE TABLE IF NOT EXISTS merchant_capture_requests (
+    merchant_account integer NOT NULL,
+    request_id uuid NOT NULL,
+    settlement_id uuid NOT NULL,
+    amount numeric(8,2) NOT NULL CHECK (amount > 0),
+    transaction_id integer NOT NULL UNIQUE REFERENCES transactions(id),
+    created_at timestamp NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (merchant_account, request_id),
+    UNIQUE (merchant_account, settlement_id),
+    CHECK (request_id <> settlement_id),
+    FOREIGN KEY (merchant_account, request_id) REFERENCES merchant_authorization_requests(merchant_account, request_id)
+);
+
+CREATE TABLE IF NOT EXISTS merchant_terminal_reports (
+    merchant_account integer NOT NULL,
+    report_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    settlement_id uuid NOT NULL,
+    amount numeric(8,2) NOT NULL CHECK (amount > 0),
+    created_at timestamp NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (merchant_account, report_id),
+    UNIQUE (merchant_account, request_id),
+    UNIQUE (merchant_account, settlement_id),
+    CHECK (report_id <> request_id AND report_id <> settlement_id AND request_id <> settlement_id),
+    FOREIGN KEY (merchant_account, request_id) REFERENCES merchant_authorization_requests(merchant_account, request_id)
+);
+
+CREATE TABLE IF NOT EXISTS lab_issuer_instruments (
+    catalogue varchar(64) NOT NULL,
+    case_name varchar(16) NOT NULL CHECK (case_name IN ('full','mid','low','zero','unlinked')),
+    card_id uuid NOT NULL UNIQUE REFERENCES cards(merchant_instrument_id),
+    lab_reference uuid UNIQUE,
+    initial_amount numeric(8,2) NOT NULL CHECK (initial_amount >= 0),
+    funding_transaction_id integer UNIQUE REFERENCES transactions(id),
+    created_at timestamp NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (catalogue, case_name),
+    CHECK ((case_name = 'unlinked') = (lab_reference IS NULL)),
+    CHECK ((initial_amount = 0) = (funding_transaction_id IS NULL))
+);
+
+CREATE TABLE IF NOT EXISTS demo_bank_seed (
+    seed_name text PRIMARY KEY CHECK (seed_name = 'demo-v1'),
+    account_id integer NOT NULL UNIQUE REFERENCES accounts(id),
+    merchant_account_id integer NOT NULL UNIQUE REFERENCES accounts(id),
+    funding_account_id integer NOT NULL UNIQUE REFERENCES accounts(id),
+    funding_transaction_id integer NOT NULL UNIQUE REFERENCES transactions(id),
+    last_rotation_id uuid,
+    created_at timestamp NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS demo_login_rotations (
+    rotation_id uuid PRIMARY KEY,
+    account_id integer NOT NULL REFERENCES accounts(id),
+    created_at timestamp NOT NULL DEFAULT NOW()
+);

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "namespace_kind": "private_closed_loop_classification",
+  "selector_digits": 6,
+  "external_registration_verified": false,
+  "products": [
+    {"product_type": "magnetic", "first": "696900", "last": "696909"},
+    {"product_type": "stored_value", "first": "696910", "last": "696919"},
+    {"product_type": "contact_application", "first": "696920", "last": "696929"}
+  ]
+}
