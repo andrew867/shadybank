@@ -1,6 +1,7 @@
 """Independent, opt-in HTTP service for scoped merchant instruments."""
 
-import aioredis
+import os
+import redis.asyncio as redis
 import asyncpg
 from aiohttp import web
 from merchant_api import MerchantAPI
@@ -17,13 +18,15 @@ class MerchantService:
         self.merchant = MerchantAPI(self)
 
     async def start(self, app):
-        self._psql_pool = await asyncpg.create_pool(database='shadybucks', min_size=1, max_size=10)
-        self._redis_pool = aioredis.from_url('redis://redis', decode_responses=True)
+        dsn = os.getenv('SHADYBANK_DATABASE_URL')
+        options = {'dsn': dsn} if dsn else {'database': 'shadybucks'}
+        self._psql_pool = await asyncpg.create_pool(**options, min_size=1, max_size=10)
+        self._redis_pool = redis.from_url(os.getenv('SHADYBANK_REDIS_URL', 'redis://redis'), decode_responses=True)
         await self._redis_pool.ping()
 
     async def stop(self, app):
         if self._redis_pool is not None:
-            await self._redis_pool.close()
+            await self._redis_pool.aclose()
         if self._psql_pool is not None:
             await self._psql_pool.close()
 

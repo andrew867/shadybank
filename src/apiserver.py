@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 
 from aiohttp import web
-import aioredis
+import redis.asyncio as redis
 import argparse
 import asyncio
 import asyncpg
 import base64
 import hashlib
+import hmac
 import json
 from passlib.hash import argon2
 import pyotp
 import os
+import re
 import secrets
 from Crypto.Cipher import DES3
 from Crypto.Random import get_random_bytes
@@ -26,6 +28,10 @@ from card_inputs import (has_track_input, merchant_description, resolve_legacy_c
 class ShadyBucksAPIDaemon:
     def __init__(self, **kwargs):
         self._app = web.Application()
+        self._postgres_dsn = kwargs.get('postgres_dsn') or os.getenv('SHADYBANK_DATABASE_URL')
+        self._postgres_settings = kwargs.get('postgres_settings') or {}
+        self._redis_url = kwargs.get('redis_url') or os.getenv('SHADYBANK_REDIS_URL', 'redis://redis')
+        self._app.cleanup_ctx.append(self._database_context)
         #self._app.add_routes([web.post('/api/register', self.post_register)])
         self._app.add_routes([web.post('/api/login', self.post_login)])
         self._app.add_routes([web.post('/api/logout', self.post_logout)])
@@ -61,13 +67,26 @@ class ShadyBucksAPIDaemon:
         self._member_api = MemberAPI(self)
 
     async def _init_db_pool(self):
-        self._psql_pool = await asyncpg.create_pool(database='shadybucks')
-        self._redis_pool = aioredis.from_url("redis://redis", decode_responses=True)
+        options = {'server_settings': self._postgres_settings}
+        if self._postgres_dsn:
+            options['dsn'] = self._postgres_dsn
+        else:
+            options['database'] = 'shadybucks'
+        self._psql_pool = await asyncpg.create_pool(**options)
+        self._redis_pool = redis.from_url(self._redis_url, decode_responses=True)
 
-    def run(self, path):
-        asyncio.get_event_loop().run_until_complete(self._init_db_pool())
+    async def _database_context(self, app):
+        await self._init_db_pool()
+        try:
+            await self._redis_pool.ping()
+            yield
+        finally:
+            await self._redis_pool.aclose()
+            await self._psql_pool.close()
+
+    def run(self, path, port=8080):
         # Log outcomes and timing, not request URLs/queries or submitted card data.
-        web.run_app(self._app, path=path, access_log_format='%s %Tf')
+        web.run_app(self._app, path=path, port=None if path else int(port), access_log_format='%s %Tf')
         
     async def handle_login_success(self, request, auth_row):
         auth_token = secrets.token_urlsafe()
@@ -165,7 +184,7 @@ class ShadyBucksAPIDaemon:
         new_acct_pan = self._append_luhn_check_digit(f'899798667{new_acct_id:06d}')
         dd1 = base64.b32encode(secrets.token_bytes(5)).decode('utf-8')
         dd2 = f'{secrets.randbelow(100000000):08d}'
-        await self._psql_pool.execute('INSERT INTO cards (pan, account_id, name, expires, status, dd1, dd2) VALUES ($1, $2, $3, $4, $5, $6, $7)', new_acct_pan, new_acct_id, args['name'], '3801', 'activated', dd1, dd2)
+        await self._psql_pool.execute("INSERT INTO cards (pan, account_id, name, expires, status, dd1, dd2, product_type) VALUES ($1, $2, $3, $4, $5, $6, $7, 'virtual')", new_acct_pan, new_acct_id, args['name'], '3801', 'activated', dd1, dd2)
         auth_token = secrets.token_urlsafe()
         await self._redis_pool.setex('auth_token:{}'.format(auth_token), 2592000, new_acct_id)
         return web.json_response({ 'pan': new_acct_pan, 'totp_secret': new_totp_secret, 'auth_token': auth_token }, status=201)
@@ -205,23 +224,38 @@ class ShadyBucksAPIDaemon:
         await self._check_ratelimit('merchant:{}'.format(account_id), 3, 30)
     
     async def post_login(self, request):
-        args = await request.post()
+        args = dict(await request.post())
         auth_rows = None
 
         # PINs are exclusively for the short-lived, member-scoped API. They must
         # never be interpreted as a web or merchant password.
         reject_portal_pin_or_track(args)
 
+        # Readers and authenticator applications may group their digits with spaces.
+        if 'otp' in args:
+            if not isinstance(args['otp'], str):
+                raise web.HTTPUnauthorized()
+            args['otp'] = args['otp'].replace(' ', '')
+            if args['otp'] and not re.fullmatch(r'[0-9]{6}', args['otp']):
+                raise web.HTTPUnauthorized()
+
         if 'pan' in args:
+            if not isinstance(args['pan'], str):
+                raise web.HTTPUnauthorized()
+            args['pan'] = args['pan'].replace(' ', '')
+            if not re.fullmatch(r'[0-9]{8,19}', args['pan']):
+                raise web.HTTPUnauthorized()
             auth_rows = await self._psql_pool.fetch('SELECT s.account_id, s.id, s.type, s.secret ' \
                 'FROM cards c, secrets s where c.pan = $1 AND s.account_id = c.account_id', args['pan'])
             if ('otp' in args and len(args['otp'])):
-                await self._check_otp_ratelimit(args['pan'])
+                await self._check_otp_ratelimit(auth_rows[0]['account_id'] if auth_rows else 'unknown')
         elif 'account_id' in args:
+            if not isinstance(args['account_id'], str) or not re.fullmatch(r'[0-9]{1,10}', args['account_id']) or not 0 < int(args['account_id']) <= 2147483647:
+                raise web.HTTPUnauthorized()
             auth_rows = await self._psql_pool.fetch('SELECT s.account_id, s.id, s.type, s.secret ' \
                 'FROM secrets s where s.account_id = $1', int(args['account_id']))
             if ('otp' in args and len(args['otp'])):
-                await self._check_otp_ratelimit(args['account_id'])
+                await self._check_otp_ratelimit(auth_rows[0]['account_id'] if auth_rows else 'unknown')
         else:
             raise web.HTTPBadRequest()
 
@@ -233,24 +267,26 @@ class ShadyBucksAPIDaemon:
                 if 'otp' in args and len(args['otp']) and auth_row['type'] == 'totp':
                     # Try Google Authenticator codes first, which ignore the interval we specify
                     otp_obj = pyotp.TOTP(auth_row['secret'], interval=30)
-                    if otp_obj.verify(args['otp'], valid_window=2):
-                        return await self.handle_login_success(request, auth_row)
-                    # Try the interval we specified
-                    otp_obj = pyotp.TOTP(auth_row['secret'], interval=60)
-                    if otp_obj.verify(args['otp'], valid_window=1):
+                    verified = otp_obj.verify(args['otp'], valid_window=2)
+                    if not verified:
+                        # Retain the existing 60-second authenticator compatibility.
+                        verified = pyotp.TOTP(auth_row['secret'], interval=60).verify(args['otp'], valid_window=1)
+                    if verified:
+                        digest = hmac.new(auth_row['secret'].encode(), args['otp'].encode(), hashlib.sha256).hexdigest()
+                        used_key = f"portal_otp_used:{auth_row['id']}:{digest}"
+                        if not await self._redis_pool.set(used_key, '1', ex=180, nx=True):
+                            raise web.HTTPUnauthorized()
                         return await self.handle_login_success(request, auth_row)
         raise web.HTTPUnauthorized()
 
     async def post_logout(self, request):
         try:
             auth_token = self._get_request_auth_token(request)
-            # TODO: Check for valid auth_token format?
-            if auth_token:
-                await self._redis_pool.delete('auth_token:{}'.format(auth_token))
-        except:
-            pass
-        resp = web.Response(status=204)
-        return resp
+        except web.HTTPUnauthorized:
+            return web.Response(status=204)
+        if auth_token:
+            await self._redis_pool.delete('auth_token:{}'.format(auth_token))
+        return web.Response(status=204)
 
     async def get_check_credentials(self, request):
         await self._get_auth_account(request)
@@ -260,7 +296,8 @@ class ShadyBucksAPIDaemon:
         auth_token = self._get_request_auth_token(request)
         if auth_token:
             aid = await self._redis_pool.get('auth_token:{}'.format(auth_token))
-            return int(aid)
+            if aid is not None:
+                return int(aid)
         raise web.HTTPUnauthorized()
 
     async def _get_account_data(self, account_id):
@@ -268,7 +305,10 @@ class ShadyBucksAPIDaemon:
 
     async def get_balance(self, request):
         acct = await self._get_auth_account(request)
-        name, balance, available = await self._psql_pool.fetchrow('SELECT name, balance, available FROM accounts WHERE id = $1', acct);
+        row = await self._psql_pool.fetchrow('SELECT name, balance, available FROM accounts WHERE id = $1', acct)
+        if row is None:
+            raise web.HTTPUnauthorized()
+        name, balance, available = row
         return web.json_response({ 'account': acct, 'name': name, 'balance': float(balance), 'available': float(available) })
 
     async def get_transactions(self, request):
@@ -720,7 +760,7 @@ def main():
     args = arg_parser.parse_args()
 
     daemon = ShadyBucksAPIDaemon(**vars(args))
-    daemon.run(args.path)
+    daemon.run(args.path, args.port)
 
 if __name__ == '__main__':
     main()
