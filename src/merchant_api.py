@@ -12,6 +12,7 @@ from decimal import Decimal
 from aiohttp import web
 from member_api import active_card, amount_value, ordinary
 from merchant_capture import lock_pending_authorization, post_locked_capture
+from merchant_recovery import lock_scoped_reservation, release_locked_reservation
 
 
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
@@ -34,8 +35,10 @@ class MerchantAPI:
         self.merchant = int(identity) if re.fullmatch(r'[1-9][0-9]{0,9}', identity) and int(identity) <= 2147483647 else None
         self.capture_enabled = os.getenv('SHADYBANK_MERCHANT_CAPTURE_ENABLED', '') == '1'
         self.reports_enabled = os.getenv('SHADYBANK_MERCHANT_TERMINAL_REPORTS_ENABLED', '') == '1'
+        self.recovery_enabled = os.getenv('SHADYBANK_MERCHANT_HOLD_RECOVERY_ENABLED', '') == '1'
         daemon._app.add_routes([web.post('/api/merchant/authorize', self.authorize),
                                 web.post('/api/merchant/capture', self.capture),
+                                web.post('/api/merchant/release', self.release),
                                 web.post('/api/merchant/terminal-report', self.terminal_report)])
 
     def service(self, request):
@@ -135,6 +138,61 @@ class MerchantAPI:
                 await db.execute("UPDATE merchant_authorization_requests SET outcome='approved',auth_code=$3 WHERE merchant_account=$1 AND request_id=$2",
                                  self.merchant, request_id, code)
                 return self.result('approved', code)
+
+    async def release(self, request):
+        self.service(request)
+        if not self.recovery_enabled:
+            raise web.HTTPServiceUnavailable(text='Merchant hold recovery unavailable')
+        await self.limit()
+        if request.content_type != 'application/json' or request.content_length is None or request.content_length > 1024:
+            raise web.HTTPBadRequest(text='Invalid release request')
+        try:
+            raw = await request.read()
+            if len(raw) > 1024:
+                raise ValueError()
+            data = json.loads(raw)
+            if not isinstance(data, dict) or set(data) != {'request_id', 'release_id', 'amount', 'reason'}:
+                raise ValueError()
+            amount = amount_value(data['amount'])
+            if amount >= Decimal('50000.00') or data['reason'] not in ('failed', 'unanswered', 'zero_charge', 'operator_reconciled'):
+                raise ValueError()
+            request_id, release_id = (uuid.UUID(data[name]) for name in ('request_id', 'release_id'))
+            if (request_id.int == 0 or release_id.int == 0 or request_id == release_id or
+                    str(request_id) != data['request_id'] or str(release_id) != data['release_id']):
+                raise ValueError()
+        except (ValueError, TypeError, AttributeError, UnicodeError):
+            raise web.HTTPBadRequest(text='Invalid release request') from None
+
+        async with self.daemon._psql_pool.acquire() as db:
+            async with db.transaction():
+                merchant = await db.fetchrow('SELECT partner,admin,special FROM accounts WHERE id=$1', self.merchant)
+                if not merchant or not merchant['partner'] or merchant['admin'] or merchant['special']:
+                    raise web.HTTPServiceUnavailable(text='Merchant service unavailable')
+                original = await db.fetchrow(
+                    'SELECT outcome,amount,auth_code FROM merchant_authorization_requests '
+                    'WHERE merchant_account=$1 AND request_id=$2 FOR UPDATE', self.merchant, request_id)
+                if not original or original['outcome'] != 'approved':
+                    raise web.HTTPNotFound(text='Approved reservation not found')
+                if amount != original['amount']:
+                    raise web.HTTPForbidden(text='Release amount differs from reservation')
+                prior = await db.fetchrow(
+                    'SELECT release_id,amount,reason,outcome FROM merchant_release_requests '
+                    'WHERE merchant_account=$1 AND request_id=$2', self.merchant, request_id)
+                if prior:
+                    if prior['release_id'] != release_id or prior['amount'] != amount or prior['reason'] != data['reason']:
+                        raise web.HTTPConflict(text='Reservation already has a different release')
+                    outcome = prior['outcome']
+                else:
+                    authorization = await lock_scoped_reservation(db, self.merchant, original['auth_code'])
+                    outcome = await release_locked_reservation(db, authorization, amount, 'merchant_release')
+                    inserted = await db.fetchval(
+                        'INSERT INTO merchant_release_requests(merchant_account,request_id,release_id,amount,reason,outcome) '
+                        'VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING release_id',
+                        self.merchant, request_id, release_id, amount, data['reason'], outcome)
+                    if inserted is None:
+                        # Raising rolls back the funds transition along with the conflicting receipt.
+                        raise web.HTTPConflict(text='Release identifier already used')
+                return web.json_response({'status': 'released', 'release_id': str(release_id), 'reservation_status': outcome})
 
     async def capture(self, request):
         self.service(request)
