@@ -57,7 +57,7 @@ async def seed_catalogue(db, name, funding_account):
             # These are bank-only virtual instruments. No magnetic or physical-device
             # authentication fields are issued by this catalogue.
             card_id = await db.fetchval(
-                "INSERT INTO cards(pan,account_id,name,expires,status) VALUES($1,$2,$3,'3801','activated') "
+                "INSERT INTO cards(pan,account_id,name,expires,status,product_type) VALUES($1,$2,$3,'3801','activated','virtual') "
                 'RETURNING merchant_instrument_id', identifier, account, display)
             payment = None
             if amount > 0:

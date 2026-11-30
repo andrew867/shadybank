@@ -9,7 +9,9 @@ special bool not null default false, constraint fk_customer_id foreign key(custo
 create type card_status as enum ('unallocated', 'issued', 'activated', 'blocked', 'lost', 'stolen');
 
 create table cards (pan varchar(19) NOT NULL PRIMARY KEY, account_id integer, name varchar(80), expires char(4) not null, 
-dd1 varchar(31), dd2 numeric(31), status card_status, constraint fk_account_id foreign key (account_id) references accounts(id));
+    dd1 varchar(31), dd2 numeric(31), status card_status, product_type text NOT NULL DEFAULT 'unclassified',
+    constraint card_product_type check (product_type in ('unclassified','virtual','magnetic','stored_value','contact_application')),
+    constraint fk_account_id foreign key (account_id) references accounts(id));
 
 create type secrets_type as enum ('pin', 'password', 'totp', 'webauthn', 'shopt');
 

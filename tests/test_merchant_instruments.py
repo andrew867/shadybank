@@ -103,6 +103,23 @@ class MerchantPostgresTests(unittest.IsolatedAsyncioTestCase):
         row = await self.pool.fetchrow('SELECT balance,available FROM accounts WHERE id=$1', self.member)
         return row['balance'], row['available']
 
+    async def test_product_metadata_is_additive_and_does_not_change_instrument_mapping(self):
+        before = await self.pool.fetchrow('SELECT pan,merchant_instrument_id FROM cards WHERE account_id=$1', self.member)
+        self.assertEqual(await self.pool.fetchval('SELECT product_type FROM cards WHERE account_id=$1', self.member), 'unclassified')
+        # Simulate only the prior schema of this independently created test database.
+        await self.pool.execute('ALTER TABLE cards DROP COLUMN product_type')
+        migration = (Path(__file__).resolve().parents[1] / 'srv/data/card-products.sql').read_text()
+        await self.pool.execute(migration)
+        await self.pool.execute(migration)
+        self.assertEqual(before, await self.pool.fetchrow('SELECT pan,merchant_instrument_id FROM cards WHERE account_id=$1', self.member))
+        self.assertEqual(await self.pool.fetchval('SELECT product_type FROM cards WHERE account_id=$1', self.member), 'unclassified')
+        await self.pool.execute("UPDATE cards SET product_type='magnetic' WHERE account_id=$1", self.member)
+        with self.assertRaises(Exception) as rejection:
+            await self.pool.execute("UPDATE cards SET product_type='unknown-product' WHERE account_id=$1", self.member)
+        self.assertEqual(getattr(rejection.exception, 'sqlstate', None), '23514')
+        response = await self.authorize(amount='1.00')
+        self.assertEqual((await response.json())['status'], 'approved')
+
     async def capture(self, request_id, settlement_id, amount='12.50'):
         return await self.client.post('/api/merchant/capture', json={'request_id': str(request_id),
             'settlement_id': str(settlement_id), 'amount': amount}, headers={'X-Shadybank-Merchant-Key': KEY})
