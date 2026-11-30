@@ -49,7 +49,7 @@ def redact_track_description(value):
 
 async def resolve_legacy_card(args, db, *, issuance=False):
     """Validate existing virtual-card credentials; discard raw/parsed track details."""
-    if not issuance and os.getenv('SHADYBANK_ALLOW_LEGACY_TRACKS', '1') != '1':
+    if not issuance and os.getenv('SHADYBANK_ALLOW_LEGACY_TRACKS', '0') != '1':
         raise web.HTTPBadRequest(text='Legacy card input disabled')
     field, value = track_text(args)
     first = TRACK1.search(value) if field in ('magstripe', 'track1') else None

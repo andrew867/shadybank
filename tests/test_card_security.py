@@ -37,6 +37,10 @@ class CardSecurityTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {'SHADYBANK_ALLOW_LEGACY_TRACKS': '0'}):
             with self.assertRaises(web.HTTPBadRequest):
                 await resolve_legacy_card({'magstripe': value}, database)
+        with patch.dict(os.environ):
+            os.environ.pop('SHADYBANK_ALLOW_LEGACY_TRACKS', None)
+            with self.assertRaises(web.HTTPBadRequest):
+                await resolve_legacy_card({'magstripe': value}, database)
         self.assertEqual(database.fetchrow.await_count, 1)
         with self.assertRaises(web.HTTPUnauthorized):
             reject_portal_pin_or_track({'magstripe': value})

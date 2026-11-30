@@ -122,3 +122,19 @@ CREATE TABLE IF NOT EXISTS lab_issuer_instruments (
     CHECK ((case_name = 'unlinked') = (lab_reference IS NULL)),
     CHECK ((initial_amount = 0) = (funding_transaction_id IS NULL))
 );
+
+CREATE TABLE IF NOT EXISTS demo_bank_seed (
+    seed_name text PRIMARY KEY CHECK (seed_name = 'demo-v1'),
+    account_id integer NOT NULL UNIQUE REFERENCES accounts(id),
+    merchant_account_id integer NOT NULL UNIQUE REFERENCES accounts(id),
+    funding_account_id integer NOT NULL UNIQUE REFERENCES accounts(id),
+    funding_transaction_id integer NOT NULL UNIQUE REFERENCES transactions(id),
+    last_rotation_id uuid,
+    created_at timestamp NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS demo_login_rotations (
+    rotation_id uuid PRIMARY KEY,
+    account_id integer NOT NULL REFERENCES accounts(id),
+    created_at timestamp NOT NULL DEFAULT NOW()
+);

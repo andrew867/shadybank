@@ -44,9 +44,13 @@ Import the one-time private enrollment URI into an authenticator app. Open the p
 
 For the independent virtual lab account catalogue and scoped merchant setup, see [merchant instruments](docs/merchant-instruments.md). Member API contracts and PIN provisioning are in [member services](docs/member-services.md).
 
+## Optional isolated Demo
+
+Use the explicit [Demo profile](docs/demo.md) to start a fresh bank with a funded fictional virtual account, protected interactive login receipt and sanitized seed report. Restarting the same Demo preserves identifiers, balances and transaction history. Credential recovery is a separate explicit operation; a clean baseline uses a new Compose project, never an implicit volume reset.
+
 ## Existing installations
 
-Do not point a new PostgreSQL major-version container at an incompatible existing data volume. Back up the database and pairing configuration, confirm its current major version and rehearse a restore/upgrade on a separate project first. Fresh Compose initialization includes the complete schema. Existing installations require the reviewed migrations in `srv/data/`, including `member-services.sql`, `merchant-instruments.sql`, `merchant-capture.sql`, `merchant-terminal-reports.sql`, `lab-issuer-ledger.sql` and `card-products.sql`, applied in that order where missing. Keep the current database role credentials coordinated with its `.env`. Never reset a populated volume to apply a migration.
+Do not point a new PostgreSQL major-version container at an incompatible existing data volume. Back up the database and pairing configuration, confirm its current major version and rehearse a restore/upgrade on a separate project first. Fresh Compose initialization includes the complete schema. Existing installations require the reviewed migrations in `srv/data/`, including `member-services.sql`, `merchant-instruments.sql`, `merchant-capture.sql`, `merchant-terminal-reports.sql`, `lab-issuer-ledger.sql`, `card-products.sql` and `demo-seed.sql`, applied in that order where missing. The Demo migration adds metadata only; it does not create or modify accounts. Keep the current database role credentials coordinated with its `.env`. Never reset a populated volume to apply a migration.
 
 ## Development and tests
 
@@ -62,3 +66,7 @@ python -m unittest discover -s tests -v
 The CI workflow adds disposable PostgreSQL and Redis services, runs the actual HTTP and Chromium portal flows, and checks a separate fresh Compose installation. The browser screenshot uses a fictional account and contains no login credentials. Physical-device acceptance remains a separate test.
 
 The portal bundles the original [Shadytel header artwork](https://shady.tel/images/shadytel_logo.svg) and local brand fonts, so the standard login and account pages do not require any external asset requests.
+
+## Distribution
+
+The upstream repository does not currently declare a software license. This source development snapshot does not establish a new license or grant third-party redistribution rights. Confirm licensing with the rights holders before distributing standalone packages or images.

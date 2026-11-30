@@ -26,20 +26,25 @@ async def enroll_totp(pool, account_id):
             return await _enroll_locked(connection, account_id)
 
 
-async def create_virtual_account(pool, name):
-    """Provision a new zero-balance bank-only virtual account and TOTP atomically."""
+async def create_virtual_account_locked(connection, name):
+    """Provision a virtual account within the caller's database transaction."""
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
         raise ValueError('Choose an account name of 1 to 80 characters')
     name = name.strip()
+    account_id = await connection.fetchval('INSERT INTO accounts(name) VALUES($1) RETURNING id', name)
+    identifier = bank_card_identifier(account_id)
+    await connection.execute(
+        "INSERT INTO cards(pan,account_id,name,expires,status,product_type) VALUES($1,$2,$3,'3801','activated','virtual')",
+        identifier, account_id, name)
+    uri = await _enroll_locked(connection, account_id)
+    return account_id, identifier, uri
+
+
+async def create_virtual_account(pool, name):
+    """Provision a new zero-balance bank-only virtual account and TOTP atomically."""
     async with pool.acquire() as connection:
         async with connection.transaction():
-            account_id = await connection.fetchval('INSERT INTO accounts(name) VALUES($1) RETURNING id', name)
-            identifier = bank_card_identifier(account_id)
-            await connection.execute(
-                "INSERT INTO cards(pan,account_id,name,expires,status,product_type) VALUES($1,$2,$3,'3801','activated','virtual')",
-                identifier, account_id, name)
-            uri = await _enroll_locked(connection, account_id)
-    return account_id, identifier, uri
+            return await create_virtual_account_locked(connection, name)
 
 
 async def main():

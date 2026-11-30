@@ -1,0 +1,25 @@
+# Explicit isolated Demo overlay; never apply to a shared bank project.
+services:
+  api-endpoint:
+    environment:
+      SHADYBANK_ALLOW_LEGACY_TRACKS: ${SHADYBANK_DEMO_ALLOW_LEGACY_TRACKS:-0}
+  demo-seed:
+    profiles: ["demo"]
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["python", "src/demo_seed.py", "--receipt-dir", "/app/demo-receipts"]
+    environment:
+      SHADYBANK_DEMO_SEED: "1"
+      PGHOST: db
+      PGUSER: shadybucks
+      PGPASSWORD: ${SHADYBANK_DB_PASSWORD:?Set SHADYBANK_DB_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - shadybank-demo-receipts:/app/demo-receipts
+volumes:
+  shadybank-demo-receipts:

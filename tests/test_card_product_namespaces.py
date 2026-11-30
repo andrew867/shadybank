@@ -1,4 +1,5 @@
 import sys
+import json
 import unittest
 from pathlib import Path
 
@@ -8,6 +9,13 @@ from card_product_namespaces import PRODUCT_PREFIX_RANGES, product_for_selector
 
 
 class CardProductNamespaceTests(unittest.TestCase):
+    def test_versioned_manifest_matches_runtime_catalogue(self):
+        manifest = json.loads((Path(__file__).resolve().parents[1] / 'docs/card-product-namespaces.v1.json').read_text())
+        self.assertEqual(manifest['schema_version'], 1)
+        self.assertEqual(manifest['selector_digits'], 6)
+        self.assertFalse(manifest['external_registration_verified'])
+        self.assertEqual(tuple((p['product_type'], p['first'], p['last']) for p in manifest['products']), PRODUCT_PREFIX_RANGES)
+
     def test_all_selected_six_digit_selectors_and_boundaries(self):
         observed = {}
         for product, first, last in PRODUCT_PREFIX_RANGES:

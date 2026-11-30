@@ -22,6 +22,7 @@ from onelogin.saml2.auth import OneLogin_Saml2_Auth
 
 from saml_support import SAML_SESSION_TTL, load_saml_settings, prepare_saml_request, saml_attribute_name
 from member_api import MemberAPI
+from portal_sessions import account_lock, put_session, session_account, delete_session
 from card_inputs import (has_track_input, merchant_description, resolve_legacy_card,
                          reject_portal_pin_or_track, redact_track_description)
 
@@ -89,9 +90,14 @@ class ShadyBucksAPIDaemon:
         web.run_app(self._app, path=path, port=None if path else int(port), access_log_format='%s %Tf')
         
     async def handle_login_success(self, request, auth_row):
-        auth_token = secrets.token_urlsafe()
-        await self._psql_pool.execute('UPDATE secrets SET last_used = NOW() where id = $1', auth_row['id'])
-        await self._redis_pool.setex('auth_token:{}'.format(auth_token), 2592000, auth_row['account_id'])
+        async with account_lock(self._redis_pool, auth_row['account_id']):
+            unchanged = await self._psql_pool.fetchval(
+                'UPDATE secrets SET last_used=NOW() WHERE id=$1 AND secret=$2 RETURNING id',
+                auth_row['id'], auth_row['secret'])
+            if unchanged is None:
+                raise web.HTTPUnauthorized()
+            auth_token = secrets.token_urlsafe()
+            await put_session(self._redis_pool, auth_token, auth_row['account_id'])
         return web.Response(status=201, text=auth_token)
 
     async def _upsert_saml_customer(self, shadytel_customer_id, name):
@@ -164,7 +170,7 @@ class ShadyBucksAPIDaemon:
         acct = await self._psql_pool.fetch('SELECT * FROM accounts WHERE customer_id = $1 AND id = $2', customer_id, acct_id)
         if acct:
             auth_token = secrets.token_urlsafe()
-            await self._redis_pool.setex('auth_token:{}'.format(auth_token), 2592000, acct_id)
+            await put_session(self._redis_pool, auth_token, acct_id)
             return web.Response(status=201, text=auth_token)
         raise web.HTTPUnauthorized()
 
@@ -186,7 +192,7 @@ class ShadyBucksAPIDaemon:
         dd2 = f'{secrets.randbelow(100000000):08d}'
         await self._psql_pool.execute("INSERT INTO cards (pan, account_id, name, expires, status, dd1, dd2, product_type) VALUES ($1, $2, $3, $4, $5, $6, $7, 'virtual')", new_acct_pan, new_acct_id, args['name'], '3801', 'activated', dd1, dd2)
         auth_token = secrets.token_urlsafe()
-        await self._redis_pool.setex('auth_token:{}'.format(auth_token), 2592000, new_acct_id)
+        await put_session(self._redis_pool, auth_token, new_acct_id)
         return web.json_response({ 'pan': new_acct_pan, 'totp_secret': new_totp_secret, 'auth_token': auth_token }, status=201)
 
     async def post_saml_bind_acct(self, request):
@@ -285,7 +291,7 @@ class ShadyBucksAPIDaemon:
         except web.HTTPUnauthorized:
             return web.Response(status=204)
         if auth_token:
-            await self._redis_pool.delete('auth_token:{}'.format(auth_token))
+            await delete_session(self._redis_pool, auth_token)
         return web.Response(status=204)
 
     async def get_check_credentials(self, request):
@@ -295,9 +301,9 @@ class ShadyBucksAPIDaemon:
     async def _get_auth_account(self, request):
         auth_token = self._get_request_auth_token(request)
         if auth_token:
-            aid = await self._redis_pool.get('auth_token:{}'.format(auth_token))
+            aid = await session_account(self._redis_pool, auth_token)
             if aid is not None:
-                return int(aid)
+                return aid
         raise web.HTTPUnauthorized()
 
     async def _get_account_data(self, account_id):

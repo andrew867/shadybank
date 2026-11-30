@@ -16,7 +16,7 @@ The selected ShadyBank private namespace uses the branded `6969` prefix and dist
 
 These are the project's selected internal product namespaces, not verified registered IINs or a guarantee of worldwide non-overlap. Existing virtual identifiers and the distinct existing lab catalogues remain unchanged. No new physical credential allocation or automatic terminal acceptance table is implied by this record. Keep identifier allocation separate from product routing, enforce uniqueness in the bank, and use the exact merchant-account-scoped opaque token for each independently provisioned instrument.
 
-The machine-readable bank classification catalogue is `src/card_product_namespaces.py`. Its lookup accepts exactly six ASCII digits and has no authority to allocate, authorize or settle an instrument. The namespace regression checks every selector and both outer boundaries, including rejection of malformed and longer input.
+The machine-readable bank classification catalogue is `src/card_product_namespaces.py`. Its versioned, non-secret interchange manifest is [card-product-namespaces.v1.json](card-product-namespaces.v1.json). The lookup accepts exactly six ASCII digits and has no authority to allocate, authorize or settle an instrument. The namespace regression checks the manifest against the catalogue, every selector and both outer boundaries, including rejection of malformed and longer input.
 
 ### Registration and terminal selector width
 

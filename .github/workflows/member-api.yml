@@ -80,3 +80,22 @@ jobs:
           SHADYBANK_DB_PASSWORD: synthetic-ci-database-only
           COMPOSE_PROJECT_NAME: shadybank-alpha-ci
         run: docker compose --profile merchant down
+
+  demo-compose:
+    runs-on: ubuntu-latest
+    env:
+      SHADYBANK_DB_PASSWORD: synthetic-ci-demo-only
+      COMPOSE_PROJECT_NAME: shadybank-demo-ci
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Seed a fresh isolated Demo and repeat the same seed
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo up -d --build
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo wait demo-seed
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo run --rm demo-seed > /tmp/shadybank-seed-report.txt
+          grep -q '"created": false' /tmp/shadybank-seed-report.txt
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo run --rm --entrypoint python demo-seed -c 'import json, pathlib, stat; p=pathlib.Path("/app/demo-receipts"); private=p/"private-login.json"; report=json.loads((p/"seed-report.json").read_text()); assert stat.S_IMODE(private.stat().st_mode)==0o600; assert report["balance"]==report["available"]=="20.00"; assert "portal_identifier" not in report and "totp_enrollment_uri" not in report'
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8020/app/login -o /dev/null
+      - name: Stop only the isolated Demo project
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo down
