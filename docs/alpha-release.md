@@ -7,7 +7,7 @@ The proposed first ShadyBank alpha freezes the bank-side, closed-loop account an
 | ID | Release gate | Test/evidence |
 | --- | --- | --- |
 | SB-01 | Python 3.12 supported runtime, compatible dependencies, real API/frontend/merchant startup | `pip check`, full suite, independent fresh Compose smoke |
-| SB-02 | Explicit existing-account TOTP enrollment, actual portal login with grouped digits, invalid-code denial and no repeated accepted OTP | Real PostgreSQL and Redis HTTP portal test; enrollment refuses overwrite |
+| SB-02 | Explicit new zero-balance virtual account and existing-account TOTP enrollment, actual portal login with grouped digits, invalid-code denial and no repeated accepted OTP | Real PostgreSQL and Redis HTTP portal test using the same administrator provisioning path; enrollment refuses overwrite |
 | SB-03 | Browser session rotation, CSRF one-use handling, authenticated account view, logout revokes token and expired access returns 401 | HTTP and Chromium test, exact observable account page and login redirect |
 | SB-04 | Member PIN service remains scoped and independent of portal/merchant authentication | Existing member tests, real PostgreSQL concurrency and actual ADSI client contract |
 | SB-05 | Merchant authorization reserves without posting. Capture and report are separately opt-in and idempotent; no duplicate payment under retry | Existing real PostgreSQL merchant tests and native browser portal showing one posted synthetic receipt and correct reduced balance |

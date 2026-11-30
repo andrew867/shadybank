@@ -184,21 +184,23 @@ class ShadyBucksFrontEndDaemon:
 
     async def get_account(self, request):
         context = { 'CSRF_TOKEN': request['CSRF_TOKEN'] }
+        if not request.auth_token:
+            return web.HTTPFound('/app/login')
         auth_header = { 'Authorization': 'Bearer ' + request.auth_token }
-        balance_resp = await self._api_client_session.get(f'{self._api_base_url}/api/balance', headers=auth_header)
-        if balance_resp.status == 200:
-            balance_json = await balance_resp.json()
-            context = { **context, **balance_json }
-        else:
-            raise web.HTTPFound('/app/login')
-        txns_resp = await self._api_client_session.get(f'{self._api_base_url}/api/transactions', headers=auth_header)
-        if txns_resp.status == 200:
-            txns_json = await txns_resp.json()
-            context['transactions'] = txns_json
-        auths_resp = await self._api_client_session.get(f'{self._api_base_url}/api/authorizations', headers=auth_header)
-        if auths_resp.status == 200:
-            auths_json = await auths_resp.json()
-            context['authorizations'] = auths_json
+        for path, field in (('balance', None), ('transactions', 'transactions'), ('authorizations','authorizations')):
+            async with self._api_client_session.get(f'{self._api_base_url}/api/{path}', headers=auth_header) as response:
+                if response.status == 401:
+                    await self._redis_pool.delete('sid:{}'.format(request['SID']))
+                    redirect = web.HTTPFound('/app/login')
+                    redirect.del_cookie('sid')
+                    return redirect
+                if response.status != 200:
+                    raise web.HTTPServiceUnavailable(text='Account information is temporarily unavailable')
+                data = await response.json()
+                if field is None:
+                    context.update(data)
+                else:
+                    context[field] = data
         return aiohttp_jinja2.render_template('transaction-history.html', request, context)
         
     async def post_capture(self, request):

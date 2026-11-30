@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import secrets
+import sys
 import time
 import unittest
 from decimal import Decimal
@@ -19,11 +20,11 @@ from aiohttp.test_utils import TestClient, TestServer
 import asyncpg
 import pyotp
 
-from test_member_api import CARD
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from apiserver import ShadyBucksAPIDaemon
 from frontend import ShadyBucksFrontEndDaemon
 from merchant_api import MerchantAPI, instrument_digest
-from provision_totp import enroll_totp
+from provision_totp import create_virtual_account, enroll_totp
 
 
 @unittest.skipUnless(os.getenv('SHADYBANK_TEST_DSN') and os.getenv('SHADYBANK_TEST_REDIS_URL'),
@@ -38,15 +39,16 @@ class PortalTotpTests(unittest.IsolatedAsyncioTestCase):
         self.pool = await asyncpg.create_pool(self.dsn, server_settings={'search_path': self.schema})
         self.addAsyncCleanup(self.cleanup_database)
         await self.pool.execute((Path(__file__).resolve().parents[1] / 'srv/data/postgres.sql').read_text())
-        self.member = 100000000 + secrets.randbelow(1000000000)
-        self.merchant = self.member + 1
-        await self.pool.execute('INSERT INTO accounts(id,name,balance,available) VALUES($1,\'Demo Caller\',20,20)', self.member)
-        await self.pool.execute('INSERT INTO accounts(id,name,partner) VALUES($1,\'Demo POS\',true)', self.merchant)
-        card_id = await self.pool.fetchval("INSERT INTO cards(pan,account_id,expires,status) VALUES($1,$2,'3801','activated') RETURNING merchant_instrument_id", CARD, self.member)
+        await self.pool.execute("SELECT setval('accounts_id_seq', $1, false)", 10000 + secrets.randbelow(900000))
+        self.member, self.card, uri = await create_virtual_account(self.pool, 'Demo Caller')
+        self.assertEqual(await self.pool.fetchval('SELECT balance FROM accounts WHERE id=$1', self.member), Decimal('0.00'))
+        self.assertEqual(await self.pool.fetchval('SELECT product_type FROM cards WHERE account_id=$1', self.member), 'virtual')
+        await self.pool.execute('UPDATE accounts SET balance=20,available=20 WHERE id=$1', self.member)
+        self.merchant = await self.pool.fetchval("INSERT INTO accounts(name,partner) VALUES('Demo POS',true) RETURNING id")
+        card_id = await self.pool.fetchval("SELECT merchant_instrument_id FROM cards WHERE account_id=$1", self.member)
         self.instrument = secrets.token_urlsafe(32)
         await self.pool.execute('INSERT INTO merchant_instruments(token_digest,merchant_account,card_id) VALUES($1,$2,$3)',
                                 instrument_digest(self.instrument), self.merchant, card_id)
-        uri = await enroll_totp(self.pool, self.member)
         self.otp = pyotp.TOTP(parse_qs(urlparse(uri).query)['secret'][0])
         with self.assertRaises(ValueError):
             await enroll_totp(self.pool, self.member)
@@ -81,10 +83,10 @@ class PortalTotpTests(unittest.IsolatedAsyncioTestCase):
         accepted = {pyotp.TOTP(self.otp.secret, interval=period).at(now + step * period)
                     for period, window in ((30, 3), (60, 2)) for step in range(-window, window + 1)}
         wrong = next(f'{value:06d}' for value in range(100) if f'{value:06d}' not in accepted)
-        response = await self.client.post('/app/login', data={'CSRF_TOKEN': csrf,'pan': CARD,'otp': wrong}, allow_redirects=False)
+        response = await self.client.post('/app/login', data={'CSRF_TOKEN': csrf,'pan': self.card,'otp': wrong}, allow_redirects=False)
         self.assertIn('LOG IN FAILED', await response.text())
         csrf, _ = await self.form('/app/login')
-        formatted_card = ' '.join(CARD[i:i+4] for i in range(0, len(CARD), 4))
+        formatted_card = ' '.join(self.card[i:i+4] for i in range(0, len(self.card), 4))
         response = await self.client.post('/app/login', data={'CSRF_TOKEN': csrf,'pan': formatted_card,'otp': otp[:3]+' '+otp[3:]}, allow_redirects=False)
         self.assertEqual(response.status, 302)
         self.assertEqual(response.headers['Location'], '/app/account')
@@ -98,20 +100,33 @@ class PortalTotpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Demo Caller', html)
         self.assertIn('Total Balance', html)
         self.assertIn('20.0', html)
-        self.assertNotIn(CARD, html)
+        self.assertNotIn(self.card, html)
         response = await self.client.post('/app/logout', data={'CSRF_TOKEN': csrf}, allow_redirects=False)
         self.assertEqual(response.status, 302)
         self.assertIsNone(await self.api._redis_pool.get('auth_token:'+token))
         async with aiohttp.ClientSession() as session:
             response = await session.get(self.api_server.make_url('/api/balance'), headers={'Authorization':'Bearer '+token})
             self.assertEqual(response.status, 401)
-            response = await session.post(self.api_server.make_url('/api/login'), data={'pan':CARD,'otp':otp})
+            response = await session.post(self.api_server.make_url('/api/login'), data={'pan':self.card,'otp':otp})
             self.assertEqual(response.status, 401)
             response = await session.post(self.api_server.make_url('/api/login'), data={'account_id':'invalid','otp':otp})
             self.assertEqual(response.status, 401)
         response = await self.client.get('/app/account', allow_redirects=False)
         self.assertEqual(response.status, 302)
         self.assertEqual(response.headers['Location'], '/app/login')
+
+    async def test_expired_portal_session_is_cleared(self):
+        csrf, _ = await self.form('/app/login')
+        response = await self.client.post('/app/login', data={'CSRF_TOKEN':csrf,'pan':self.card,'otp':self.otp.now()}, allow_redirects=False)
+        self.assertEqual(response.status, 302)
+        sid = self.client.session.cookie_jar.filter_cookies(self.front_server.make_url('/'))['sid'].value
+        token = await self.api._redis_pool.get('sid:'+sid)
+        await self.api._redis_pool.delete('auth_token:'+token)
+        response = await self.client.get('/app/account', allow_redirects=False)
+        self.assertEqual(response.status, 302)
+        self.assertEqual(response.headers['Location'], '/app/login')
+        self.assertIsNone(await self.api._redis_pool.get('sid:'+sid))
+        self.assertNotIn('sid', self.client.session.cookie_jar.filter_cookies(self.front_server.make_url('/')))
 
     async def post_merchant_transaction(self):
         key = secrets.token_urlsafe(32)
@@ -154,7 +169,7 @@ class PortalTotpTests(unittest.IsolatedAsyncioTestCase):
                         await route.abort()
                 await page.route('**/*', local_only)
                 await page.goto(str(self.front_server.make_url('/app/login')))
-                await page.locator('input[name=pan]').fill(' '.join(CARD[i:i+4] for i in range(0,len(CARD),4)))
+                await page.locator('input[name=pan]').fill(' '.join(self.card[i:i+4] for i in range(0,len(self.card),4)))
                 code = self.otp.now()
                 await page.locator('input[name=otp]').fill(code[:3]+' '+code[3:])
                 await page.get_by_role('button',name='Log In').click()

@@ -28,13 +28,19 @@ docker compose up -d --build
 
 Keep this alpha bound to a controlled local network. When serving over HTTPS, configure the trusted reverse proxy and set `SHADYBANK_SECURE_COOKIES=1`. The member and merchant service keys must be distinct and stored privately. Capture and terminal-report processing are separately disabled unless explicitly enabled and qualified.
 
-For a previously provisioned account, enroll a TOTP credential from the authorized bank console:
+A fresh database intentionally starts without operator or member credentials. From the authorized bank console, create a zero-balance virtual portal account and its TOTP enrollment together:
+
+```sh
+docker compose exec api-endpoint python src/provision_totp.py --new-virtual-account "Demo Caller"
+```
+
+For a previously provisioned account, enroll a TOTP credential:
 
 ```sh
 docker compose exec api-endpoint python src/provision_totp.py --account-id <existing-account-id>
 ```
 
-Import the one-time private enrollment URI into an authenticator app. Open the portal and enter the account's existing card identifier plus the current authenticator code; grouped digits are accepted. Successful login shows the account and balance page. Use the logout button to revoke the session. Do not copy the enrollment URI into tickets, screenshots or source files. An already enrolled account is not overwritten by this command.
+Import the one-time private enrollment URI into an authenticator app. Open the portal and enter the account's card identifier plus the current authenticator code; grouped digits are accepted. Successful login shows the account and balance page. Use the logout button to revoke the session. Do not copy the enrollment URI or private identifier into tickets, screenshots or source files. An already enrolled account is not overwritten by this command.
 
 For the independent virtual lab account catalogue and scoped merchant setup, see [merchant instruments](docs/merchant-instruments.md). Member API contracts and PIN provisioning are in [member services](docs/member-services.md).
 
